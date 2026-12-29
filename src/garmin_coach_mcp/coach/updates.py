@@ -89,8 +89,17 @@ class SplitSession(BaseModel):
     )
 
 
-#: Sessions that may be split over two consecutive days (when time is short).
-SPLITTABLE = frozenset({SessionKind.LONG, SessionKind.MEDIUM_LONG})
+#: Sessions that may be split over two consecutive days (when time is short): the long runs
+#: and the easy runs. Quality sessions (tempo, intervals, race pace, fartlek) never are.
+SPLITTABLE = frozenset(
+    {SessionKind.LONG, SessionKind.MEDIUM_LONG, SessionKind.EASY, SessionKind.STRIDES}
+)
+SPLIT_NAMES = {
+    SessionKind.LONG: "Long run",
+    SessionKind.MEDIUM_LONG: "Medium-long run",
+    SessionKind.EASY: "Easy run",
+    SessionKind.STRIDES: "Easy run",
+}
 
 
 class RegenerateFrom(BaseModel):
@@ -298,9 +307,9 @@ def apply_changes(
             _editable(s, today)
             if s.kind not in SPLITTABLE:
                 raise _bad(
-                    f"{change.date} is a {s.kind.value} session: only long and medium-long runs "
-                    "can be split.",
-                    "Use skip_session or make_easy for other sessions.",
+                    f"{change.date} is a {s.kind.value} session: only long, medium-long and easy "
+                    "runs can be split.",
+                    "Use make_easy first, or skip_session.",
                 )
             if abs((change.other_date - change.date).days) != 1:
                 raise _bad(
@@ -350,8 +359,8 @@ def apply_changes(
                         kind=SessionKind.EASY,
                         distance_km=km,
                         zone="Z2",
-                        description=f"{'Long' if s.kind is SessionKind.LONG else 'Medium-long'} "
-                        f"run split in two (part {n}/2): easy, conversational (Z2).",
+                        description=f"{SPLIT_NAMES[s.kind]} split in two (part {n}/2): easy, "
+                        "conversational (Z2).",
                         pace_hint=pace,
                         est_duration_min=minutes,
                     )

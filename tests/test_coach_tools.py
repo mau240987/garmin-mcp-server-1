@@ -1035,14 +1035,19 @@ def test_split_session_rules(app: MCPServer) -> None:
     week = next(w for w in plan["weeks"] if any(s["kind"] == "long" for s in w["sessions"]))
     long_ = next(s for s in week["sessions"] if s["kind"] == "long")
     day = dt.date.fromisoformat(long_["date"])
-    easy = next(s for s in week["sessions"] if s["kind"] == "easy")
+    quality = next(
+        s
+        for w in plan["weeks"]
+        for s in w["sessions"]
+        if s["kind"] in ("tempo", "intervals", "race_pace", "fartlek")
+    )
 
     def split(date: str, other: dt.date) -> str:
         change = {"op": "split_session", "date": date, "other_date": str(other)}
         return err(app, "apply_plan_update", {"changes": [change]})
 
-    assert "only long and medium-long" in split(
-        easy["date"], dt.date.fromisoformat(easy["date"]) + dt.timedelta(days=1)
+    assert "only long, medium-long and easy" in split(
+        quality["date"], dt.date.fromisoformat(quality["date"]) + dt.timedelta(days=1)
     )
     assert "day before or after" in split(long_["date"], day + dt.timedelta(days=2))
     taken = {dt.date.fromisoformat(s["date"]) for s in week["sessions"]}
@@ -1052,3 +1057,34 @@ def test_split_session_rules(app: MCPServer) -> None:
             assert "same week" in split(long_["date"], other)
         elif other in taken:
             assert "already has a session" in split(long_["date"], other)
+
+
+def test_split_an_easy_run(app: MCPServer, store: CoachStore) -> None:
+    """A long easy midweek run (the athlete's "medium" run) can be split as well."""
+    plan = setup_plan(app)["plan"]
+    for w in plan["weeks"]:
+        taken = {s["date"] for s in w["sessions"]}
+        easy = next(
+            (
+                s
+                for s in w["sessions"]
+                if s["kind"] == "easy"
+                and s["distance_km"] >= 6
+                and str(dt.date.fromisoformat(s["date"]) + dt.timedelta(days=1)) not in taken
+                and dt.date.fromisoformat(s["date"]).weekday() < 6
+            ),
+            None,
+        )
+        if easy:
+            break
+    assert easy is not None
+    other = str(dt.date.fromisoformat(easy["date"]) + dt.timedelta(days=1))
+    call(
+        app,
+        "apply_plan_update",
+        {"changes": [{"op": "split_session", "date": easy["date"], "other_date": other}]},
+    )
+    saved = store.list_plans()[0]
+    parts = [s for w in saved.weeks for s in w.sessions if str(s.date) in (easy["date"], other)]
+    assert len(parts) == 2 and sum(p.distance_km for p in parts) == easy["distance_km"]
+    assert all(p.kind.value == "easy" and "Easy run split" in p.description for p in parts)
