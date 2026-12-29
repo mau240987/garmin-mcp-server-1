@@ -338,7 +338,7 @@ def apply_changes(
             )
             days = sorted([change.date, change.other_date])
             parts = []
-            for n, (day, km) in enumerate(zip(days, (first_km, second_km), strict=True), 1):
+            for n, (part_day, km) in enumerate(zip(days, (first_km, second_km), strict=True), 1):
                 minutes = (
                     round(s.est_duration_min * km / s.distance_km)
                     if s.est_duration_min and s.distance_km
@@ -346,7 +346,7 @@ def apply_changes(
                 )
                 parts.append(
                     PlannedSession(
-                        date=day,
+                        date=part_day,
                         kind=SessionKind.EASY,
                         distance_km=km,
                         zone="Z2",
