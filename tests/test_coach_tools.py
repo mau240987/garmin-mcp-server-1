@@ -992,3 +992,63 @@ def test_moving_the_core_run_retires_its_core_workout(
     call(app, "apply_plan_update", {"changes": [{"op": "make_easy", "date": "2026-11-17"}]})
     stale = store.get_plan(out["plan_id"]).stale_garmin_workout_ids
     assert run_id in stale and core_id in stale
+
+
+def test_split_long_run_over_two_days(app: MCPServer, store: CoachStore) -> None:
+    """No time for the long run: two easy runs on consecutive days, same total distance."""
+    plan = setup_plan(app)["plan"]
+    week = next(
+        w
+        for w in plan["weeks"]
+        if any(s["kind"] == "long" for s in w["sessions"])
+        and any(
+            dt.date.fromisoformat(s["date"]) - dt.timedelta(days=1)
+            not in {dt.date.fromisoformat(o["date"]) for o in w["sessions"]}
+            and dt.date.fromisoformat(s["date"]) - dt.timedelta(days=1)
+            >= dt.date.fromisoformat(w["start_date"])
+            for s in w["sessions"]
+            if s["kind"] == "long"
+        )
+    )
+    long_ = next(s for s in week["sessions"] if s["kind"] == "long")
+    day = dt.date.fromisoformat(long_["date"])
+    before = str(day - dt.timedelta(days=1))
+    out = call(
+        app,
+        "apply_plan_update",
+        {"changes": [{"op": "split_session", "date": long_["date"], "other_date": before}]},
+    )
+    assert "split into" in out["applied"][0]
+    saved = store.list_plans()[0]
+    new_week = next(w for w in saved.weeks if w.index == week["index"])
+    parts = [s for s in new_week.sessions if str(s.date) in (before, long_["date"])]
+    assert [str(s.date) for s in parts] == [before, long_["date"]]
+    assert all(s.kind.value == "easy" and s.zone == "Z2" for s in parts)
+    assert sum(s.distance_km for s in parts) == long_["distance_km"]
+    assert parts[0].distance_km >= parts[1].distance_km
+    assert "part 1/2" in parts[0].description
+    assert new_week.target_km == week["target_km"]
+
+
+def test_split_session_rules(app: MCPServer) -> None:
+    plan = setup_plan(app)["plan"]
+    week = next(w for w in plan["weeks"] if any(s["kind"] == "long" for s in w["sessions"]))
+    long_ = next(s for s in week["sessions"] if s["kind"] == "long")
+    day = dt.date.fromisoformat(long_["date"])
+    easy = next(s for s in week["sessions"] if s["kind"] == "easy")
+
+    def split(date: str, other: dt.date) -> str:
+        change = {"op": "split_session", "date": date, "other_date": str(other)}
+        return err(app, "apply_plan_update", {"changes": [change]})
+
+    assert "only long and medium-long" in split(
+        easy["date"], dt.date.fromisoformat(easy["date"]) + dt.timedelta(days=1)
+    )
+    assert "day before or after" in split(long_["date"], day + dt.timedelta(days=2))
+    taken = {dt.date.fromisoformat(s["date"]) for s in week["sessions"]}
+    for other in (day - dt.timedelta(days=1), day + dt.timedelta(days=1)):
+        week_end = dt.date.fromisoformat(week["start_date"]) + dt.timedelta(days=6)
+        if other > week_end:
+            assert "same week" in split(long_["date"], other)
+        elif other in taken:
+            assert "already has a session" in split(long_["date"], other)
