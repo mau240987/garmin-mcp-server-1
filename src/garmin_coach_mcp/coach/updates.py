@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from garmin_coach_mcp.coach.engine import (
     EASY_MAX_KM,
     RACE_PROTECT_DAYS,
+    ROUND_KM,
     _distance_class,
     _r,
     build_plan,
@@ -80,13 +81,25 @@ class SetCore(BaseModel):
     )
 
 
+class SplitSession(BaseModel):
+    op: Literal["split_session"] = "split_session"
+    date: dt.date = Field(description="The long or medium-long run to split.")
+    other_date: dt.date = Field(
+        description="The day before or after, same week, free: gets the second part."
+    )
+
+
+#: Sessions that may be split over two consecutive days (when time is short).
+SPLITTABLE = frozenset({SessionKind.LONG, SessionKind.MEDIUM_LONG})
+
+
 class RegenerateFrom(BaseModel):
     op: Literal["regenerate_from"] = "regenerate_from"
     date: dt.date = Field(description="Rebuild the plan from this date with a fresh baseline.")
 
 
 PlanChange = Annotated[
-    ScaleWeek | SkipSession | MoveSession | MakeEasy | SetCore | RegenerateFrom,
+    ScaleWeek | SkipSession | MoveSession | MakeEasy | SetCore | SplitSession | RegenerateFrom,
     Field(discriminator="op"),
 ]
 
@@ -158,7 +171,9 @@ def baseline_from_plan(plan: TrainingPlan, before: dt.date) -> AthleteBaseline:
 def apply_changes(
     plan: TrainingPlan,
     goal: RaceGoal,
-    changes: list[ScaleWeek | SkipSession | MoveSession | MakeEasy | SetCore | RegenerateFrom],
+    changes: list[
+        ScaleWeek | SkipSession | MoveSession | MakeEasy | SetCore | SplitSession | RegenerateFrom
+    ],
     *,
     today: dt.date,
     now: dt.datetime,
@@ -277,6 +292,78 @@ def apply_changes(
             )
             _refresh(week)
             done.append(f"{change.date}: {s.kind.value} turned into an easy run.")
+        elif isinstance(change, SplitSession):
+            week, i = _find(new, change.date)
+            s = week.sessions[i]
+            _editable(s, today)
+            if s.kind not in SPLITTABLE:
+                raise _bad(
+                    f"{change.date} is a {s.kind.value} session: only long and medium-long runs "
+                    "can be split.",
+                    "Use skip_session or make_easy for other sessions.",
+                )
+            if abs((change.other_date - change.date).days) != 1:
+                raise _bad(
+                    "The second part must be on the day before or after.",
+                    "Pick an adjacent day.",
+                )
+            if new.week_of(change.other_date) is not week:
+                raise _bad("Both parts must stay in the same week.", "Pick the other adjacent day.")
+            if change.other_date < today or change.other_date >= goal.race_date:
+                raise _bad(
+                    f"{change.other_date} is not a valid day.",
+                    "Pick a future day before the race.",
+                )
+            if change.other_date in goal.unavailable_dates:
+                raise _bad(
+                    f"{change.other_date} is marked unavailable in the goal.",
+                    "Pick the other adjacent day.",
+                )
+            if any(o.date == change.other_date for o in week.sessions):
+                raise _bad(
+                    f"{change.other_date} already has a session.", "Pick the other adjacent day."
+                )
+            # Two easy runs with the same total distance: the larger half goes first.
+            first_km = _r(s.distance_km / 2 + ROUND_KM / 2 - 1e-9)
+            second_km = _r(s.distance_km - first_km)
+            if second_km < MIN_SESSION_KM:
+                raise _bad(
+                    f"{s.distance_km:g} km is too short to split.", "Run it in one go or skip it."
+                )
+            _retire(new, s)
+            pace = s.pace_hint or (
+                f"{format_pace(new.easy_pace)} - {format_pace(new.easy_pace + 30)} (easy)"
+                if new.easy_pace
+                else None
+            )
+            days = sorted([change.date, change.other_date])
+            parts = []
+            for n, (day, km) in enumerate(zip(days, (first_km, second_km), strict=True), 1):
+                minutes = (
+                    round(s.est_duration_min * km / s.distance_km)
+                    if s.est_duration_min and s.distance_km
+                    else None
+                )
+                parts.append(
+                    PlannedSession(
+                        date=day,
+                        kind=SessionKind.EASY,
+                        distance_km=km,
+                        zone="Z2",
+                        description=f"{'Long' if s.kind is SessionKind.LONG else 'Medium-long'} "
+                        f"run split in two (part {n}/2): easy, conversational (Z2).",
+                        pace_hint=pace,
+                        est_duration_min=minutes,
+                    )
+                )
+            week.sessions[i : i + 1] = parts
+            if change.other_date in new.cancelled_dates:
+                new.cancelled_dates.remove(change.other_date)
+            _refresh(week)
+            done.append(
+                f"{change.date}: {s.kind.value} {s.distance_km:g} km split into "
+                f"{days[0]} {first_km:g} km + {days[1]} {second_km:g} km (easy)."
+            )
         elif isinstance(change, SetCore):
             new.core_weekday = change.weekday
             if change.weekday is None:

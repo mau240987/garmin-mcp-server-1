@@ -490,6 +490,8 @@ def register_coach_tools(
         description=(
             "Apply changes to the saved plan: scale_week (down only), skip_session, move_session "
             "(same week, hard sessions never adjacent or close to the race), make_easy, "
+            "split_session (a long or medium-long run becomes two easy runs on consecutive "
+            "days of the same week, same total km), "
             "regenerate_from (rebuild from a date with the current Garmin baseline). Past "
             "sessions and the race cannot change. Confirm with the athlete first; dry_run=true "
             "previews. Pushed Garmin workouts are replaced by the next push_plan_to_garmin."
